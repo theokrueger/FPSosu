@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
 using osu.Framework.Allocation;
+using osu.Framework.Input.StateChanges;
 using osu.Framework.Utils;
 using osu.Game.Extensions;
 using osu.Game.Rulesets.FPSosu.Configuration;
@@ -244,6 +245,49 @@ namespace osu.Game.Rulesets.FPSosu.Tests
         }
 
         /// <summary>
+        /// osu! confines the cursor to the window during gameplay, and mouse movement is read from that cursor. Raw
+        /// mouse movement must still reach the whole beatmap however close to an edge the cursor started, which is
+        /// what returning it to the crosshair guarantees. Without that, a cursor starting near the bottom of the window
+        /// could barely look down at all.
+        /// </summary>
+        [Test]
+        public void TestRawMouseReachesBeatmapEdgeDespiteConfinedCursor()
+        {
+            AddUntilStep("wait for objects", () => aliveObjects().Any());
+
+            AddStep("start with the cursor near the bottom edge", () =>
+            {
+                var bounds = InputManager.ScreenSpaceDrawQuad.AABBFloat;
+                InputManager.MoveMouseTo(new Vector2(bounds.Centre.X, bounds.Bottom - 10));
+            });
+            AddWaitStep("let it settle", 2);
+            AddStep("reset camera", () => camera.Reset());
+
+            AddRepeatStep("move mouse down with raw input", () => moveMouseRelativeConfined(new Vector2(0, 150)), 20);
+
+            AddUntilStep("camera reached the bottom of the beatmap", () => camera.Pitch <= -playfield.Projector.AngularExtent.Y);
+            AddUntilStep("cursor returned to the crosshair", () => Vector2.Distance(InputManager.CurrentState.Mouse.Position, crosshairScreenPosition) < 1f);
+        }
+
+        /// <summary>
+        /// Without raw input the OS reports where its pointer really is, so moving the cursor back to the crosshair
+        /// would be undone by the next report and turn the camera by the difference. Absolute movement must leave the
+        /// cursor where it was put.
+        /// </summary>
+        [Test]
+        public void TestAbsoluteMouseIsNotRecentred()
+        {
+            AddUntilStep("wait for objects", () => aliveObjects().Any());
+
+            Vector2 position = default;
+
+            AddStep("move mouse absolutely", () => InputManager.MoveMouseTo(position = crosshairScreenPosition + new Vector2(200, 150)));
+            AddWaitStep("let updates run", 5);
+
+            AddAssert("cursor left where it was moved", () => Vector2.Distance(InputManager.CurrentState.Mouse.Position, position) < 1f);
+        }
+
+        /// <summary>
         /// The camera must be driven by mouse move events, not by polling the cursor position. A cursor repositioned
         /// without an event (a warp, or the player loader centring it) must not count as aim.
         /// </summary>
@@ -473,5 +517,18 @@ namespace osu.Game.Rulesets.FPSosu.Tests
 
         private void moveMouseBy(Vector2 delta)
             => InputManager.MoveMouseTo(InputManager.CurrentState.Mouse.Position + delta);
+
+        /// <summary>
+        /// Moves the mouse by a relative delta, as osu!'s raw input does, while holding the cursor inside the test
+        /// area the way osu! confines it to the window during gameplay.
+        /// </summary>
+        private void moveMouseRelativeConfined(Vector2 delta)
+        {
+            var bounds = InputManager.ScreenSpaceDrawQuad.AABBFloat;
+            var position = InputManager.CurrentState.Mouse.Position;
+            var confined = Vector2.Clamp(position + delta, bounds.TopLeft, bounds.BottomRight - Vector2.One);
+
+            InputManager.Input(new MousePositionRelativeInput { Delta = confined - position });
+        }
     }
 }

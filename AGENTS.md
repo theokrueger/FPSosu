@@ -51,7 +51,11 @@ Spinners are projected like any other object, so they sit at the centre of the b
 
 `FPSosuInputManager` turns movement of the parent input manager's cursor into camera rotation. Which device supplies it is chosen by the **Input source** setting (`FPSosuRulesetSetting.InputSource`).
 
-In **Mouse** mode it rotates the camera by the movement each `MouseMoveEvent` reports. Driving rotation from the event (rather than polling the parent cursor's position) applies every movement exactly once and keeps a stale cursor position from turning the camera; this matters on platforms which cannot warp the pointer, where an attempted recentre used to feed the old position back as a huge movement. Unbounded turning therefore requires osu!'s relative (raw) mouse input; in absolute mode the cursor eventually reaches the window edge and that direction stops until it is moved back.
+In **Mouse** mode it rotates the camera by the movement each `MouseMoveEvent` reports. Driving rotation from the event (rather than polling the parent cursor's position) applies every movement exactly once and keeps a stale cursor position from turning the camera; this matters on platforms which cannot warp the pointer, where an attempted recentre used to feed the old position back as a huge movement.
+
+The parent cursor is still bounded, though: osu! confines it to the window during gameplay (osu-framework's `UserInputManager` clamps every position change while the window's cursor state is `Confined`), and raw input does not escape that, because the framework turns raw deltas into a clamped position before the ruleset sees them. Once the cursor rests against an edge, movement in that direction produces no delta and stops turning the camera. The vertical range runs out first because the window is shortest that way, and in practice it is the bottom, because the cursor is often low on screen when gameplay starts; at the default span the bottom row needs about 1300 counts of travel, far more than half a window.
+
+So in Mouse mode, after each movement, `recentreParentCursor` moves the cursor of the input manager which owns the position (the first one up the chain that is not a pass-through mirroring its parent) back to the crosshair, and resets the measuring point to the crosshair so the move it raises is not counted as aim. It only does this when that cursor was last moved by a `MousePositionRelativeInput`, i.e. raw input is in effect: relative movement is added to wherever the cursor is, so no OS warp is involved and it works on every platform. Absolute reports (raw input off, a tablet, touch) carry the OS pointer's real position, which would undo the recentre as a jump, so they are left alone. Unbounded turning therefore requires osu!'s relative (raw) mouse input; in absolute mode the cursor eventually reaches the window edge and that direction stops until it is moved back.
 
 In **Tablet (mouse sensitivity)** mode the pen's *absolute* position points the camera directly, with the pen at the crosshair looking straight ahead, turned at the same rate per unit of movement as the mouse. This is what a graphics tablet reports (osu! reads it through OpenTabletDriver and re-asserts it every report), so the relative path cannot serve it. Absolute modes therefore never override the parent cursor: a tablet would undo the override on its next report.
 
@@ -71,10 +75,12 @@ Two deliberate deviations from osu!: the playfield's storyboard alignment shift 
 
 ```bash
 dotnet build   # must be 0 errors, 0 warnings
-dotnet test    # 74 tests
+dotnet test    # 76 tests
 ```
 
 Tests cover the projection invariants (round-trips, span/FOV independence, clamping), the camera, and real gameplay through `PlayerTestScene`. The key end-to-end check is `TestSceneFPSosuAutoplay`: autoplay must build combo with **zero misses** while the camera rotates, which proves the projection preserved playability. `TestSceneFPSosuPlayer` also covers the input sources: tablet modes must point the camera from the pen's absolute position without overriding the cursor, **Tablet (mouse sensitivity)** must turn as far per unit of movement as the mouse, and **Standard tablet style** must land the pen on a beatmap position regardless of the Sensitivity slider.
+
+The test input manager never confines its cursor, so edge clamping cannot show up by accident. `TestRawMouseReachesBeatmapEdgeDespiteConfinedCursor` simulates it explicitly: it starts the cursor 10 pixels from the bottom, moves it down with relative input clamped to the test area as osu! would, and requires the camera to reach the bottom of the beatmap. `TestAbsoluteMouseIsNotRecentred` guards the other side: absolute input must never be recentred.
 
 `TestFPSosuPlayfieldBoundary` checks that every border vertex is drawn where it was projected, in both projection modes. This is not a formality: a `Path` draws its vertices relative to the top-left of its bounding box, and that box is grown from the origin rather than from the vertices (`Path.vertexBounds` starts its minimum at zero), so a run which sits entirely in positive playfield coordinates has a box top-left of zero. Offsetting such a run by its own minimum displaces the whole run, and because the border is only split into separate runs once the camera turns, the mistake is invisible at rest.
 
