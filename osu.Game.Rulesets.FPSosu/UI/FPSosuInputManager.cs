@@ -5,6 +5,7 @@ using System;
 using System.Linq;
 using osu.Framework.Allocation;
 using osu.Framework.Bindables;
+using osu.Framework.Graphics;
 using osu.Framework.Input;
 using osu.Framework.Input.Events;
 using osu.Framework.Input.Handlers.Mouse;
@@ -38,7 +39,9 @@ namespace osu.Game.Rulesets.FPSosu.UI
     /// range follows the playfield span and Sensitivity does not apply.
     /// </description></item>
     /// </list>
-    /// The manager's own cursor stays pinned to the crosshair, where hits are registered. While paused or during a
+    /// The manager's own cursor stays pinned to the crosshair, where hits are registered. With raw mouse input, the
+    /// parent's cursor is also returned to the crosshair after each movement, so the window edge never cuts turning
+    /// short (see <see cref="recentreParentCursor"/>). While paused or during a
     /// replay, camera control is inactive so the cursor stays free for menus.
     /// </remarks>
     public partial class FPSosuInputManager : OsuInputManager
@@ -285,9 +288,64 @@ namespace osu.Game.Rulesets.FPSosu.UI
                 }
             }
 
+            if (inputSource.Value == FPSosuInputSource.Mouse)
+                recentreParentCursor(target);
+
             // Hold this manager's own cursor at the crosshair, where hits are registered.
             if (CurrentState.Mouse.Position != target)
                 new MousePositionAbsoluteInput { Position = target }.Apply(CurrentState, this);
+        }
+
+        /// <summary>
+        /// Moves the cursor osu! tracks back under the crosshair, so it never comes to rest against an edge of the
+        /// window.
+        /// </summary>
+        /// <remarks>
+        /// Mouse movement is read as the change in that cursor's position, and osu! clamps the cursor to the window
+        /// during gameplay. Left alone it eventually stops against an edge, after which movement in that direction no
+        /// longer turns the camera and part of the beatmap is out of reach. The bottom is usually the first to go,
+        /// because the window is shortest vertically and the cursor is often low on screen when gameplay starts.
+        ///
+        /// This is only done while the cursor is being moved by relative input (osu!'s raw input). Relative movement
+        /// is added to wherever the cursor currently is, so moving it needs no help from the OS and works on platforms
+        /// which cannot warp the pointer. Absolute input (raw input off, or a tablet) reports the OS pointer's real
+        /// position next, which would undo the move and arrive as a jump, so the cursor is left alone then.
+        /// </remarks>
+        /// <param name="target">The screen-space position of the crosshair.</param>
+        private void recentreParentCursor(Vector2 target)
+        {
+            var source = findPositionSource();
+
+            if (source is null)
+                return;
+
+            var mouse = source.CurrentState.Mouse;
+
+            if (!mouse.IsPositionValid || mouse.LastSource is not MousePositionRelativeInput || mouse.Position == target)
+                return;
+
+            // The move is not aim. Measuring from the crosshair makes the move event it raises turn the camera by
+            // nothing, and the next real movement is measured from there.
+            lastEventPosition = target;
+
+            new MousePositionAbsoluteInput { Position = target }.Apply(source.CurrentState, source);
+        }
+
+        /// <summary>
+        /// Finds the input manager which owns the cursor position, i.e. the one whose devices actually move it.
+        /// </summary>
+        /// <remarks>
+        /// Pass-through input managers between it and this one only mirror its position, so moving one of theirs
+        /// would be overwritten by the next device report.
+        /// </remarks>
+        private InputManager? findPositionSource()
+        {
+            InputManager? manager = parentInputManager;
+
+            while (manager is PassThroughInputManager { UseParentInput: true } && manager.FindClosestParent<InputManager>() is InputManager next)
+                manager = next;
+
+            return manager;
         }
 
         private void resetTracking()
